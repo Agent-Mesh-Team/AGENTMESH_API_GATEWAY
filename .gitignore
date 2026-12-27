@@ -1,0 +1,39 @@
+/.venv/
+
+# Local environment and secret files
+.env
+.env.*
+*.env
+*.env.*
+!.env.example
+
+# Credentials and private keys
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Docker local overrides and generated/runtime files
+docker-compose.override.yml
+docker-compose.override.yaml
+
+# Python-generated files
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Logs and local temporary files
+*.log
+logs/
+*.tmp
+*.swp
+.DS_Store
+Thumbs.db
+
+# Editor/IDE local files
+.idea/
+.vscode/
