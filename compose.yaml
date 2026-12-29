@@ -1,0 +1,161 @@
+name: agentmesh
+
+x-postgres: &postgres
+  image: postgres:16-alpine
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+    interval: 5s
+    timeout: 5s
+    retries: 10
+
+x-redis: &redis
+  image: redis:7-alpine
+  healthcheck:
+    test: ["CMD", "redis-cli", "ping"]
+    interval: 5s
+    timeout: 5s
+    retries: 10
+
+services:
+  gateway:
+    image: nginx:1.27-alpine
+    ports:
+      - "${GATEWAY_BIND_IP:-127.0.0.1}:${GATEWAY_PORT:-8080}:80"
+    volumes:
+      - ./gateway/nginx.conf:/etc/nginx/nginx.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "test -s /run/nginx.pid"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  monitor-postgres:
+    <<: *postgres
+    environment:
+      POSTGRES_DB: "${MONITOR_POSTGRES_DB:-agentmesh}"
+      POSTGRES_USER: "${MONITOR_POSTGRES_USER:-agentmesh}"
+      POSTGRES_PASSWORD: "${MONITOR_POSTGRES_PASSWORD:-agentmesh}"
+    volumes:
+      - monitor-postgres-data:/var/lib/postgresql/data
+
+  shared-redis:
+    <<: *redis
+    volumes:
+      - shared-redis-data:/data
+
+  qdrant:
+    image: qdrant/qdrant:v1.15.1
+    volumes:
+      - qdrant-data:/qdrant/storage
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -c
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/6333;
+          printf 'GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3;
+          head -1 <&3 | grep -q ' 200 '
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  platform-postgres:
+    <<: *postgres
+    environment:
+      POSTGRES_DB: "${PLATFORM_POSTGRES_DB:-agentmesh}"
+      POSTGRES_USER: "${PLATFORM_POSTGRES_USER:-agentmesh}"
+      POSTGRES_PASSWORD: "${PLATFORM_POSTGRES_PASSWORD:-agentmesh}"
+    volumes:
+      - platform-postgres-data:/var/lib/postgresql/data
+
+  platform-redis:
+    <<: *redis
+    volumes:
+      - platform-redis-data:/data
+
+  platform-api:
+    image: agentmesh/platform-api:local
+    build: ../agentmesh-platform/backend
+    environment:
+      DATABASE_URL: "postgresql+psycopg://${PLATFORM_POSTGRES_USER:-agentmesh}:${PLATFORM_POSTGRES_PASSWORD:-agentmesh}@platform-postgres:5432/${PLATFORM_POSTGRES_DB:-agentmesh}"
+      REDIS_URL: redis://platform-redis:6379/0
+    depends_on:
+      platform-postgres:
+        condition: service_healthy
+      platform-redis:
+        condition: service_healthy
+
+  platform-engine:
+    image: agentmesh/platform-engine:local
+    build: ../agentmesh-platform/engine
+    environment:
+      REDIS_URL: redis://platform-redis:6379/0
+      QDRANT_URL: http://qdrant:6333
+    depends_on:
+      platform-redis:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+
+  platform-web:
+    image: agentmesh/platform-web:local
+    build:
+      context: ../agentmesh-platform/frontend
+      args:
+        NEXT_PUBLIC_API_BASE_URL: /api/platform
+        NEXT_PUBLIC_WS_BASE_URL: ""
+    depends_on:
+      - platform-api
+
+  admin-api:
+    image: agentmesh/admin-api:local
+    build: ../agentmesh-admin/backend
+
+  admin-web:
+    image: agentmesh/admin-web:local
+    build:
+      context: ../agentmesh-admin/frontend
+      args:
+        NEXT_PUBLIC_BASE_PATH: /admin
+        NEXT_PUBLIC_ADMIN_API_URL: /api/admin
+    depends_on:
+      - admin-api
+
+  monitor-api:
+    image: agentmesh/monitor-api:local
+    build: ../agentmesh-monitor/backend
+    environment:
+      DATABASE_URL: "postgresql+psycopg://${MONITOR_POSTGRES_USER:-agentmesh}:${MONITOR_POSTGRES_PASSWORD:-agentmesh}@monitor-postgres:5432/${MONITOR_POSTGRES_DB:-agentmesh}"
+    depends_on:
+      monitor-postgres:
+        condition: service_healthy
+
+  monitor-web:
+    image: agentmesh/monitor-web:local
+    build:
+      context: ../agentmesh-monitor/frontend
+      args:
+        NEXT_PUBLIC_BASE_PATH: /monitor
+        NEXT_PUBLIC_MONITOR_API_URL: /api/monitor
+    environment:
+      MONITOR_API_URL: http://monitor-api:8002
+    depends_on:
+      - monitor-api
+
+volumes:
+  monitor-postgres-data:
+    external: true
+    name: "${MONITOR_POSTGRES_VOLUME:-agentmesh_postgres-data}"
+  shared-redis-data:
+    external: true
+    name: "${SHARED_REDIS_VOLUME:-agentmesh_redis-data}"
+  qdrant-data:
+    external: true
+    name: "${QDRANT_VOLUME:-agentmesh_qdrant-data}"
+  platform-postgres-data:
+    external: true
+    name: "${PLATFORM_POSTGRES_VOLUME:-agentmesh-platform-backend_postgres-data}"
+  platform-redis-data:
+    external: true
+    name: "${PLATFORM_REDIS_VOLUME:-agentmesh-platform-backend_redis-data}"
